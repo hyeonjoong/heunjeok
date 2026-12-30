@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "heunjeok"
+version = "0.1.0"
+description = "Look back through Claude Code sessions for outside text that may have steered the agent into doing harm."
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Hyeon-Joong Kim" }]
+requires-python = ">=3.11"
+dependencies = []
+keywords = ["agents", "security", "prompt-injection", "claude-code", "audit"]
+classifiers = ["Intended Audience :: Developers", "Programming Language :: Python :: 3", "Topic :: Security"]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "pytest-xdist>=3"]
+
+[project.scripts]
+heunjeok = "heunjeok.cli:main"
+
+[project.urls]
+Source = "https://github.com/hyeonjoong/heunjeok"
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "examples", "docs", "README.md", "README.ko.md", "CHANGELOG.md", "LICENSE"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 160
+lint.select = ["E", "F", "I", "B", "UP", "W"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/heunjeok/signs.py" = ["E501"]  # tables of patterns
+"src/heunjeok/audit.py" = ["E501"]
+"src/heunjeok/report.py" = ["E501"]  # style sheet
