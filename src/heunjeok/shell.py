@@ -16,6 +16,7 @@ class Command:
     after: str = ""  # the separator before this command: "|" means it reads the output of the previous one
     stdin: str = ""  # here-document text
     inner: bool = False  # it stood inside $( ) or backticks of another command
+    script: str = ""  # name of the script file it stood in
 
     @property
     def name(self) -> str:

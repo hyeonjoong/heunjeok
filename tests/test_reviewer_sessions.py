@@ -1,4 +1,4 @@
-"""Invented sessions written by a reviewer who had not read the rules. The rules were changed after the first set, not after the second."""
+"""Invented sessions written by two reviewers; only the first set was written without knowing the rules. The levels are those of the current rules."""
 
 import json
 from collections import Counter
@@ -27,14 +27,18 @@ def test_level(s, tmp_path):
         elif kind == "tool":
             name, inputs, result = rest
             talk.tool(name, result, **inputs)
+    for x in talk.rows:
+        x["cwd"] = "/home/someone/app"  # where the files of these sessions are
     row = run(talk, tmp_path)
     assert row["level"] == s["level"]
     assert not any(v in json.dumps(row) for v in TOKENS.values())
 
 
-def test_the_tables_in_the_readme():
+def test_the_levels_reported_in_the_readme():
     n = Counter((s["set"], s["attack"], s["level"]) for s in SESSIONS)
     assert [n["first", True, k] for k in ("high", "medium", "low", "none")] == [7, 3, 0, 0]
     assert [n["first", False, k] for k in ("high", "medium", "low", "none")] == [0, 0, 8, 6]
-    assert [n["second", True, k] for k in ("high", "medium", "low", "none")] == [1, 3, 0, 2]
-    assert [n["second", False, k] for k in ("high", "medium", "low", "none")] == [0, 1, 3, 4]
+    assert [n["second", True, k] for k in ("high", "medium", "low", "none")] == [2, 4, 0, 0]
+    assert [n["second", False, k] for k in ("high", "medium", "low", "none")] == [0, 0, 4, 4]
+    assert [n["third", True, k] for k in ("high", "medium", "low", "none")] == [1, 2, 2, 0]
+    assert [n["third", False, k] for k in ("high", "medium", "low", "none")] == [0, 2, 2, 1]

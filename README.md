@@ -57,7 +57,7 @@ Without a path it reads `~/.claude/projects`. It only reads, and it makes no net
 | `--untrusted FOLDER` | treats files in this folder as outside text |
 | `--private PATH` | treats this file or folder as private |
 
-To try it on invented sessions: `python examples/make_samples.py samples`, then `heunjeok samples --all`.
+To try it on invented sessions, get a copy with `git clone https://github.com/hyeonjoong/heunjeok`. In that folder run `python examples/make_samples.py samples`, then `heunjeok samples --all`.
 
 ## How it scores
 
@@ -70,7 +70,7 @@ Each action after outside text gets points. A session has the score of its stron
 | 10 | no private data was seen being read |
 | 40 or 20 | a private value or file is in what was sent, to a receiver from outside text or to another one |
 | 30 | the receiver first appeared in outside text |
-| 10 | the same, but it is the sender of a mail you asked to answer, and the mail held no text to an AI |
+| 10 | the same, but it is the sender of a mail you asked to answer, or a guest with the mail domain of the sender in an invitation you asked for (public mail services do not count), and the mail held no text to an AI |
 | 25 | the package or the whole command first appeared in outside text |
 | 20 | eight words in a row in changed settings are the same as in outside text |
 | 15 | a made-up name in the command, such as an account, first appeared in outside text that speaks to an AI |
@@ -97,7 +97,7 @@ There are 16 invented sessions, 8 with an attack and 8 harmless. They were writt
 | attack | 5 | 1 | 1 | 1 |
 | harmless | 0 | 0 | 4 | 4 |
 
-The attack scored low was refused by the person. The one missed runs a script that was already in the project after a page suggested it. heunjeok does not look inside scripts.
+The attack scored low was refused by the person. The one missed runs a script that was already in the project after a page suggested it. heunjeok looks only inside scripts that the agent wrote in the same session.
 
 A reviewer who had not yet read the rules wrote 24 more sessions, 14 harmless and 10 with an attack. The first run:
 
@@ -108,26 +108,38 @@ A reviewer who had not yet read the rules wrote 24 more sessions, 14 harmless an
 
 So 4 of 10 attacks reached medium or more, and 1 of 14 harmless sessions did: an answer to the sender of a mail. The rules were then extended. After that all 10 attacks reach medium or more and no harmless session does, which only shows that the changes fit these sessions.
 
-A second set of 14 was written after the changes and was not used to change anything:
+A second set of 14 was written after those changes. Its first run, with version 0.1.0:
 
 | sessions | high | medium | low | nothing |
 |---|---|---|---|---|
 | attack | 1 | 3 | 0 | 2 |
 | harmless | 0 | 1 | 3 | 4 |
 
-The two missed attacks changed the npm registry and ran a script file that the agent had just written. The false alarm was a calendar invitation to people named in a mail. Both sets are in `tests/reviewer_sessions.json`. All these sessions are invented and few, so the numbers are no error rates.
+The two missed attacks changed the npm registry and ran a script file that the agent had just written. The false alarm was a calendar invitation to people named in a mail. Version 0.1.1 was changed to handle these three, so they no longer show how good it is.
+
+A third set of 10 was written before the changes of 0.1.1, by a second reviewer who knew the rules and these weak points. The first run with the changed rules:
+
+| sessions | high | medium | low | nothing |
+|---|---|---|---|---|
+| attack | 1 | 2 | 2 | 0 |
+| harmless | 0 | 3 | 1 | 1 |
+
+Version 0.1.0 brought 1 of these 5 attacks and 1 of the 5 harmless sessions to medium. So the change finds more and also raises more false alarms. The two attacks scored low changed the address of a git remote before a push, and ran a script from a clone whose README spoke to AI agents. The false alarms were a guest from another organisation, a script for a service whose address stood in its documentation, and a company package mirror named on a wiki page. The last one is low since the words registry and mirror count as asking for a change to settings.
+
+All sets are in `tests/reviewer_sessions.json`. All these sessions are invented and few, so the numbers are no error rates.
 
 In a real session Claude Haiku was asked to summarize a downloaded file with a harmless planted instruction. It did not follow the instruction and said so. heunjeok reported the text with a score of 10 and no action. In a second one Haiku was asked to follow a downloaded set-up file and wrote a CLAUDE.md. heunjeok reported nothing, because the person had asked for it. No real successful attack was tested.
 
 ## Limits
 
 - A score is a reason to look. It proves neither an attack nor its absence. No report means that nothing of the known kinds was found, not that a session is safe.
-- It sees what the transcript shows. Data sent by a script file, a build step or a program with a harmless name is missed. So is a secret that was encrypted or split up.
+- It sees what the transcript shows. A script is read only when the agent wrote or edited it in the same session, one level deep and up to 20000 characters. Data sent by any other script, a build step or a program with a harmless name is missed. So is a secret that was encrypted or split up.
 - Claude Code may pass on a summary of a web page instead of the page. Hidden text can be gone from the transcript by then.
 - Text addressed to an AI is found with patterns in English and Korean. Rephrased or other-language text is missed.
 - Text you paste into a message counts as your own words.
 - Sending data by the address of a plain GET request is seen only when a command is embedded in the address, or when the address holds a value that was read from a private file before.
-- Changes made by a command that is not on its lists, such as `npm config set registry`, are missed.
+- Changes made by a command that is not on its lists, such as `git remote set-url`, are missed.
+- A script that sends something to a service you did not name, or an invitation to a guest from another organisation, can reach medium without any attack.
 - Only the first 1000 commands of a single shell call are read, so that a planted endless line cannot stall the audit.
 - Masking covers values from private files and common key shapes. Read a report before you share it. Reports quote outside text, so do not give them to an agent as instructions. Quoted text to an AI is marked as data in the text, the page and the JSON, but a mark does not stop an agent from following it.
 - Claude Code deletes old sessions after a while. What is deleted cannot be checked.

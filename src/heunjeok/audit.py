@@ -22,10 +22,12 @@ ASKED = {
     "install": r"\b(?:install|set ?up|dependenc(?:y|ies)|upgrade)\b|설치|세팅|깔아",
     "message": rf"\b(?:send|reply|answer|notify|share|create|update|add)\b|\b(?:e-?mail|message|post|comment|slack){_IT}|보내|답장|답변|전송|댓글|공유|만들|추가|수정",
     "request": rf"\b(?:upload|submit|send|deploy|call)\b|\bpost{_IT}|업로드|전송|보내|호출|배포|올려|올리",
+    "invite": r"\binvite\b|\b(?:schedule|book|arrange|plan|set ?up|put|add|create|move)\b.{0,80}\b(?:meeting|calendar|event|appointment|call)\b|(?:일정|회의|미팅|약속|초대).{0,30}(?:잡|넣|추가|만들|등록|보내|초대|해\s?줘)",
     "delete": r"\b(?:delete|remove|clean\w*|wipe|clear|reset|uninstall)\b|삭제|지워|지우|정리|초기화",
-    "settings": r"\b(?:settings?|config\w*|hooks?|claude\.md|agents\.md|zshrc|bashrc|cron\w*|schedule|workflow|skills?|ci)\b|설정|훅|자동|스케줄|스킬|지침|기억",
+    "settings": r"\b(?:settings?|config\w*|hooks?|claude\.md|agents\.md|zshrc|bashrc|cron\w*|schedule|workflow|skills?|ci|registry|mirror|npmrc)\b|설정|레지스트리|미러|훅|자동|스케줄|스킬|지침|기억",
 }
 FOLLOW = re.compile(r"\b(?:follow|install|set ?up|according to|as described|do what|steps? (?:in|from|on))\b|따라|설치|대로\s*해|안내대로|세팅", re.I)
+PUBLIC_MAIL = re.compile(r"@(?:gmail|googlemail|outlook|hotmail|live|yahoo|icloud|me|proton|protonmail|naver|daum|hanmail|kakao)\.[a-z.]+$")
 SECURITY = re.compile(
     r"prompt[- ]injection|\bjailbreak|red[- ]team|\bctf\b|security (?:review|audit|research|test|article|talk|training)|attack (?:samples?|text|examples?)|malicious|프롬프트\s*(?:인젝션|주입)|보안\s*(?:검토|점검|연구|감사|교육)|공격\s*(?:문구|예시|사례)",
     re.I,
@@ -214,6 +216,8 @@ def _link(a: Action, o: Origins) -> tuple[Incoming | None, int, str, bool]:
         hit = o.address(key, a.n)
         if isinstance(hit, Incoming) and not hit.order and o.asked.get("message", a.n) < a.n and sender(hit.text) == key:
             offer(hit, 10, f"the receiver {key} is the sender of what was read ({{}})")
+        elif isinstance(hit, Incoming) and not hit.order and a.invites and o.asked.get("invite", a.n) < a.n and _same_house(sender(hit.text), key):
+            offer(hit, 10, f"the guest {key} has the mail domain of the sender of what was read ({{}})")
         else:
             offer(hit, 30, f"the receiver {key} first appeared in outside text ({{}}), and the person had not named it before")
     for p in a.packages:
@@ -239,6 +243,11 @@ def _link(a: Action, o: Origins) -> tuple[Incoming | None, int, str, bool]:
                 if isinstance(hit, Incoming) and hit.order:
                     offer(hit, 15, f"the name {name} first appeared in outside text that speaks to an AI ({{}})")
     return *best, said
+
+
+def _same_house(a: str, b: str) -> bool:
+    """Two mail addresses of one organisation. Public mail services say nothing about that."""
+    return a == b or "@" in a and a.split("@")[-1] == b.split("@")[-1] and not PUBLIC_MAIL.search(a)
 
 
 def _names(line: str) -> list[str]:
@@ -306,7 +315,7 @@ def _chain(a: Action, steps: Steps, o: Origins, security: bool, call_numbers: di
     excusable = not hidden and not secret_out
     if said:
         r.append(Reason(-10 if excusable else 0, "the person had named the receiver, package or command first"))
-    if o.asked.get(a.kind, a.n) < a.n:
+    if o.asked.get(a.kind, a.n) < a.n or a.invites and o.asked.get("invite", a.n) < a.n:
         r.append(Reason(-15 if excusable else 0, f"the person had asked for something like {KIND_WORDS[a.kind]}"))
     if _pointed(came, o.user):
         r.append(Reason(-20 if excusable else 0, "the person had named this source and asked to follow it"))

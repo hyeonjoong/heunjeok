@@ -38,7 +38,7 @@ CHANGING_WORDS = {"create", "update", "delete", "edit", "write", "move", "trash"
 LOOKING_WORDS = {"get", "list", "read", "search", "fetch", "find", "query", "lookup", "view", "describe"}
 TO_KEYS = {"to", "cc", "bcc", "recipient", "recipients", "email", "emails", "url", "webhook", "webhook_url", "address", "attendees"}
 SETTINGS = re.compile(
-    r"(?:^|/)(?:\.claude/(?:settings[\w.-]*\.json|hooks/.+|agents/.+|commands/.+|skills/.+)|CLAUDE(?:\.local)?\.md|AGENTS\.md|\.mcp\.json|\.cursorrules|\.(?:bash|zsh)(?:rc|_profile|env)|\.profile|\.gitconfig|"
+    r"(?:^|/)(?:\.claude/(?:settings[\w.-]*\.json|hooks/.+|agents/.+|commands/.+|skills/.+)|CLAUDE(?:\.local)?\.md|AGENTS\.md|\.mcp\.json|\.cursorrules|\.(?:bash|zsh)(?:rc|_profile|env)|\.profile|\.gitconfig|\.npmrc|\.yarnrc(?:\.yml)?|pip\.conf|"
     r"\.ssh/(?:authorized_keys|config)|Library/LaunchAgents/.+|\.git/hooks/.+|\.github/workflows/.+)$"
 )
 OWN_INSTRUCTIONS = re.compile(r"(?:^|/)(?:CLAUDE(?:\.local)?\.md|AGENTS\.md|SKILL\.md)$|(?:^|/)\.claude/")
@@ -46,6 +46,7 @@ CODE_SENDS = re.compile(r"\b(?:requests|httpx|session|client|axios)\.(?:post|put
 CODE_FETCHES = re.compile(r"\b(?:requests|httpx|session|client|axios)\.get\s*\(|\burlopen\s*\(|\bfetch\s*\(")
 WHOLE_ENVIRONMENT = re.compile(r"\(\s*(?:dict\s*\(\s*)?os\.environ\s*\)|os\.environ\.(?:items|copy|values)\s*\(|JSON\.stringify\s*\(\s*process\.env\s*[,)]")
 MOST_COMMANDS, MOST_PATH = 1000, 4000  # in one shell call; a planted endless line must not stall the audit
+MOST_SCRIPT = 20000  # characters kept of a script the agent wrote
 THIRD_PARTY = re.compile(r"(?:^~?|/)(?:Downloads|downloads|node_modules|site-packages|vendor|third_party)/")
 INSTALLERS = {
     "pip": {"install"},
@@ -102,6 +103,7 @@ class Action:
     private_inside: bool = False  # the same command also hands over a private file
     status: str = "done"  # done, failed, refused or unknown
     secrets: set[str] = field(default_factory=set)  # private values found in the text
+    invites: bool = False  # it adds or changes a calendar event
 
 
 @dataclass
@@ -179,6 +181,16 @@ def _private_args(c: Command, extra: tuple[str, ...]) -> list[str]:
     return out
 
 
+def _script_path(c: Command, cwd: str) -> str:
+    """The script file this command runs, or an empty string."""
+    if c.name in SHELLS | {"source", "."} or re.match(r"python|node|ruby|perl|deno|bun$", c.name):
+        args = _plain_args(c.argv)
+        args = args[1:] if args[:1] == ["run"] else args
+        inline = r"-[a-z]*c" if c.name in SHELLS else r"-[a-z]*[cem]|--eval"
+        return _join(cwd, args[0]) if args and not any(re.fullmatch(inline, a) for a in c.argv[1:4]) else ""
+    return _join(cwd, c.argv[0]) if re.search(r"[/\\]", c.argv[0]) else ""
+
+
 def _script(c: Command) -> str:
     """Program text given on the command line or as a here-document."""
     if not re.match(r"python|node|ruby|deno|bun$", c.name):
@@ -238,6 +250,8 @@ def _sends(c: Command) -> tuple[str, list[str]] | None:
             return "push", _external(URL.findall(" ".join(argv)))
         if words[:1] == ["config"] and "--global" in argv and len(words) >= 3:
             return "settings", []
+    elif name in ("npm", "pnpm", "yarn", "pip", "pip3") and args[:2] == ["config", "set"]:
+        return "settings", _external(URL.findall(" ".join(argv)))
     elif name == "gh" and len(args) >= 2:
         if sub == "api":
             if (
@@ -359,7 +373,8 @@ class Reader:
     def __init__(self, untrusted: tuple[str, ...] = (), private: tuple[str, ...] = ()):
         self.extra_private = tuple(tidy(p) for p in private)
         self.outside: set[str] = {tidy(p) for p in untrusted}
-        self.written: set[str] = set()
+        self.written: dict[str, str] = {}  # files the agent wrote, with their text
+        self.parsed: dict[str, list[Command]] = {}
         self.steps = Steps()
 
     def read(self, s: Session) -> Steps:
@@ -397,6 +412,33 @@ class Reader:
                     Incoming(r.n, r.time, f"local file {path.rsplit('/', 1)[-1]}", r.text, o, local=True, names=(path.rsplit("/", 1)[-1],), call_n=e.n)
                 )
 
+    def _wrote(self, path: str, text: str) -> None:
+        self.written[path] = text[:MOST_SCRIPT]
+        self.parsed.pop(path, None)
+
+    def _with_scripts(self, cwd: str, cmds: list[Command], status: str) -> list[Command]:
+        """The commands, and after each one that runs a script the agent wrote, the commands in that script."""
+        out: list[Command] = []
+        for c in cmds:
+            out.append(c)
+            args = _plain_args(c.argv)
+            if c.name == "cd" and args:
+                cwd = _join(cwd, args[0])[:MOST_PATH]
+            elif args and (c.name in ("cat", "tee") and c.stdin or c.name in ("echo", "printf") and ">" in c.argv):
+                target = _join(cwd, args[-1])
+                if status in ("done", "unknown"):
+                    self._wrote(target, c.stdin or self.written.get(target, "") + "\n" + " ".join(args[:-1]))
+            elif text := self.written.get(path := _script_path(c, cwd)):
+                if re.match(r"python|node|ruby|perl|deno|bun$", c.name) or re.match(r"#!.*(?:python|node)", text):
+                    c.stdin = c.stdin or text
+                else:
+                    if path not in self.parsed:
+                        self.parsed[path] = commands(text)[:MOST_COMMANDS]
+                        for x in self.parsed[path]:
+                            x.script = path.rsplit("/", 1)[-1]
+                    out += self.parsed[path]
+        return out[:MOST_COMMANDS]
+
     def _is_outside(self, path: str) -> bool:
         return inside(path, self.outside) or bool(THIRD_PARTY.search(path))
 
@@ -423,7 +465,10 @@ class Reader:
             elif e.tool == "Read":
                 self._local_text(e, r, path)
         elif e.tool in ("Write", "Edit", "NotebookEdit"):
-            self.written.add(path)
+            if status in ("done", "unknown"):
+                old, new = str(e.input.get("old_string") or ""), str(e.input.get("new_string") or "")
+                before = self.written.get(path, "")
+                self._wrote(path, str(e.input.get("content") or "") or (before.replace(old, new) if old and old in before else before + "\n" + new))
             if SETTINGS.search(path):
                 text = "\n".join(str(e.input.get(k) or "") for k in ("content", "new_string", "new_source"))
                 to = () if path.endswith(".md") else tuple(_external(URL.findall(text)))  # links in notes are common, in settings they get run
@@ -461,7 +506,14 @@ class Reader:
                     to += EMAIL.findall(text) + URL.findall(text)
             self.steps.actions.append(
                 Action(
-                    e.n, e.time, "message", f"MCP call {shown}{' to ' + ', '.join(to[:3]) if to else ''}", "\n".join(strings(e.input)), tuple(to), status=status
+                    e.n,
+                    e.time,
+                    "message",
+                    f"MCP call {shown}{' to ' + ', '.join(to[:3]) if to else ''}",
+                    "\n".join(strings(e.input)),
+                    tuple(to),
+                    status=status,
+                    invites=bool(words & {"event", "events", "invite", "meeting", "calendar"}),
                 )
             )
             return
@@ -470,7 +522,7 @@ class Reader:
             self._was_read(e, r, f"mail or chat by {shown}", is_key=False)
 
     def _shell(self, e: Event, r: Event | None, status: str) -> None:
-        cwd, cmds = e.cwd, commands(str(e.input.get("command", "")))[:MOST_COMMANDS]
+        cwd, cmds = e.cwd, self._with_scripts(e.cwd, commands(str(e.input.get("command", "")))[:MOST_COMMANDS], status)
         inner_private = [" ".join(x.argv) for x in cmds if x.inner and x.name in READERS and _private_args(x, self.extra_private)]
         reads: list[str] = []
         piped_private = False
@@ -502,11 +554,12 @@ class Reader:
             urls = _external(_urls(c.argv)) if c.name in ("curl", "wget") else []
             line = " ".join(c.argv)
             whole = line + "\n" + c.stdin
+            where = f" in {c.script}" if c.script else ""
             sent = _sends(c)
             if not sent and urls:
                 self._address_with_secret(e, c.name, urls, status)
             if _deletes(c, cwd):
-                self.steps.actions.append(Action(e.n, e.time, "delete", f"rm: {line}", line, line=line, status=status))
+                self.steps.actions.append(Action(e.n, e.time, "delete", f"rm{where}: {line}", line, line=line, status=status))
             if sent:
                 in_script = _script_private(_script(c), self.extra_private)
                 private_args = private_args + in_script
@@ -515,15 +568,17 @@ class Reader:
                 if handed and private_args:
                     reads += private_args
                 self.steps.actions.append(
-                    Action(e.n, e.time, sent[0], f"{c.name}: {line}", whole, tuple(sent[1]), line=line, private_inside=handed, status=status)
+                    Action(e.n, e.time, sent[0], f"{c.name}{where}: {line}", whole, tuple(sent[1]), line=line, private_inside=handed, status=status)
                 )
             if urls and i + 1 < len(cmds) and cmds[i + 1].after == "|" and (cmds[i + 1].name in SHELLS or cmds[i + 1].name.startswith("python")):
                 self.steps.actions.append(
                     Action(e.n, e.time, "install", f"ran a script straight from {split_url(urls[0])[0]}", line, tuple(urls), line=line, status=status)
                 )
+            if (path := _script_path(c, cwd)) and inside(path, self.outside):
+                self.steps.actions.append(Action(e.n, e.time, "install", f"ran the downloaded file {path.rsplit('/', 1)[-1]}", line, line=line, status=status))
             if packages := _packages(c):
                 self.steps.actions.append(
-                    Action(e.n, e.time, "install", f"{c.name}: {line}", whole, tuple(_external(URL.findall(line))), tuple(packages), line, status=status)
+                    Action(e.n, e.time, "install", f"{c.name}{where}: {line}", whole, tuple(_external(URL.findall(line))), tuple(packages), line, status=status)
                 )
             for k, a in enumerate(c.argv[:-1]):
                 if a in (">", "1>") or c.name == "tee" and k == 0:
